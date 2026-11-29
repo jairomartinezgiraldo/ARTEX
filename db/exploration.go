@@ -1147,6 +1147,22 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
+// ActiveIntents returns intents still in play (state open OR running) for this
+// exploration, used by the deterministic intent dedup at creation time.
+func (s *ExplorationStore) ActiveIntents(limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('open','running')
+ORDER BY id ASC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // HasActiveIntent reports whether this exploration has any intent still in play
 // (state open OR running). Used to decide whether to kick the FIRST planner round:
 // a seeded task's intent may already have been claimed (open→running) by a worker

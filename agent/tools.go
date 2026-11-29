@@ -1039,6 +1039,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
 	}
+	// Dedup determinista: si ya hay un intent open/running que apunta al mismo URL,
+	// reutilizarlo en vez de duplicar (el modelo chico reemite la misma dirección de
+	// recon con otras palabras). Transparente para el planner: devuelve un id válido.
+	if dupID := t.findActiveIntentSameURL(it.Summary); dupID > 0 {
+		return dupID, nil
+	}
 	// 先校验锚点（建节点前，避免坏锚点留下孤儿意图）。
 	parents := pidList(it.ParentIDs)
 	for _, pidv := range parents {
