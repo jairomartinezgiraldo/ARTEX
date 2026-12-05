@@ -63,6 +63,21 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
+	// Seed determinista de recon (PR #4): garantiza que el worker tenga direcciones
+	// http_probe concretas aunque el planner-modelo no logre emitir add_intent. El
+	// dedup por URL de addOneIntent evita que el modelo las duplique luego.
+	if t.Store != nil {
+		var as *db.AssetStore
+		if s.m != nil {
+			as = s.m.Assets()
+		}
+		seedTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		if n := agent.SeedReconIntents(t.Store, as, seedTaskID, t.Goal, t.Description); n > 0 {
+			s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text",
+				Summary: fmt.Sprintf("Seed determinista: %d intents de recon creados", n)})
+			log.Printf("[seed-recon] task %s: %d intents de recon creados", t.ID, n)
+		}
+	}
 	s.engine.Run(s.ctx, t)
 }
 
