@@ -176,8 +176,70 @@ func (t *ToolSet) httpProbe() actool.CoreTool {
 			if werr != nil {
 				return actool.Errorf(fmt.Sprintf("probe ok pero no se pudo registrar el fact: %v", werr)), nil
 			}
-			return actool.Text(fmt.Sprintf("fact recorded: %d\n%s", id, summary)), nil
+
+			// Descubrimiento de superficie (caja negra): si es una página HTML, extraer
+			// del cuerpo los endpoints con parámetros del MISMO host y sembrar intents de
+			// inyección sobre ellos (dedup por URL evita repetir). Cierra el lazo
+			// recon -> inyección sin que nadie nos dé los endpoints a mano.
+			seeded := 0
+			if resp.StatusCode == 200 && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+				for _, ep := range extractParamEndpoints(body, u) {
+					if _, e := t.addOneIntent(intentItem{
+						Summary:  "injection_probe en " + ep + " - probar XSS reflejado y SQLi en sus parámetros",
+						Priority: 6,
+					}); e == nil {
+						seeded++
+					}
+				}
+			}
+			out := fmt.Sprintf("fact recorded: %d\n%s", id, summary)
+			if seeded > 0 {
+				out += fmt.Sprintf("\n%d endpoint(s) con parámetros descubiertos -> intents de inyección sembrados", seeded)
+			}
+			return actool.Text(out), nil
 		})
+}
+
+// reParamURL saca URLs con query de atributos href/src/action; reAbsParamURL saca
+// URLs absolutas con query embebidas en el HTML/JS.
+var reParamURL = regexp.MustCompile(`(?:href|src|action)\s*=\s*["']([^"']+\?[^"']+)["']`)
+var reAbsParamURL = regexp.MustCompile(`https?://[^\s"'<>]+\?[^\s"'<>]+`)
+
+// extractParamEndpoints saca del cuerpo HTML endpoints del MISMO host que llevan
+// query params (candidatos a inyección), resolviendo relativas contra base, sin
+// repetir y con tope. Determinista y de solo lectura (no hace peticiones).
+func extractParamEndpoints(body []byte, base *url.URL) []string {
+	s := string(body)
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		if len(out) >= 8 || strings.TrimSpace(raw) == "" {
+			return
+		}
+		ref, err := url.Parse(strings.TrimSpace(html.UnescapeString(raw)))
+		if err != nil {
+			return
+		}
+		abs := base.ResolveReference(ref)
+		if abs.Host != base.Host || abs.RawQuery == "" {
+			return
+		}
+		if abs.Scheme != "http" && abs.Scheme != "https" {
+			return
+		}
+		key := abs.Scheme + "://" + abs.Host + abs.Path + "?" + abs.RawQuery
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, abs.String())
+		}
+	}
+	for _, m := range reParamURL.FindAllStringSubmatch(s, -1) {
+		add(m[1])
+	}
+	for _, m := range reAbsParamURL.FindAllString(s, -1) {
+		add(m)
+	}
+	return out
 }
 
 func extractProbeTitle(body []byte) string {
