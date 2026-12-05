@@ -24,7 +24,13 @@ import (
 // Quedan sobre el MISMO host del objetivo (dentro del alcance autorizado: el
 // principio de mínimo alcance es sobre hosts/dominios, no sobre rutas del mismo
 // host). Es el único punto a tunear para ampliar/reducir cobertura base.
-var seedReconPaths = []string{"/", "/login", "/api/health", "/robots.txt"}
+var seedReconPaths = []string{
+	// Superficie visible
+	"/", "/login", "/api/health",
+	// Descubrimiento / exposición (si responden 200 => hallazgo real). Todo GET de solo lectura.
+	"/robots.txt", "/sitemap.xml", "/openapi.json", "/swagger.json",
+	"/.env", "/.git/HEAD",
+}
 
 // urlRe extrae URLs http(s) del texto libre del objetivo/descripción.
 var urlRe = regexp.MustCompile(`https?://[^\s"'()<>]+`)

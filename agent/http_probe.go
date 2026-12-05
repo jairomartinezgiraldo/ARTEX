@@ -53,6 +53,11 @@ var securityHeaders = []string{
 	"Permissions-Policy",
 }
 
+// corsTestOrigin is a clearly-fake origin sent as the request's Origin header so a
+// reflected Access-Control-Allow-Origin (CORS misconfig) is detectable deterministically.
+// Read-only: it only sets a header on the same GET; it sends no payload.
+const corsTestOrigin = "https://cors-probe.invalid"
+
 func (t *ToolSet) httpProbe() actool.CoreTool {
 	return t.writeExpTool("http_probe",
 		"Reconocimiento HTTP de SOLO LECTURA: hace UN GET a la url y REGISTRA EL FACT por ti (servidor web, stack/fingerprint, cabeceras de seguridad, título, código de estado). "+
@@ -87,6 +92,7 @@ func (t *ToolSet) httpProbe() actool.CoreTool {
 				return actool.Errorf(fmt.Sprintf("no se pudo construir la petición: %v", err)), nil
 			}
 			httpidentity.Apply(req)
+			req.Header.Set("Origin", corsTestOrigin) // sonda CORS de solo lectura (ver corsTestOrigin)
 
 			resp, err := probeClient.Do(req)
 			if err != nil {
@@ -148,7 +154,9 @@ func (t *ToolSet) httpProbe() actool.CoreTool {
 			}
 			fmt.Fprintf(&d, "Body length: %d bytes\n", len(body))
 			fmt.Fprintf(&d, "Security headers presentes: %s\n", joinOrNone(present))
-			fmt.Fprintf(&d, "Security headers ausentes: %s", joinOrNone(absent))
+			fmt.Fprintf(&d, "Security headers ausentes: %s\n", joinOrNone(absent))
+			fmt.Fprintf(&d, "%s\n", analyzeCookies(resp))
+			fmt.Fprintf(&d, "%s", analyzeCORS(resp))
 
 			evidence := fmt.Sprintf("GET %s -> HTTP %d", raw, resp.StatusCode)
 			if server != "" {
@@ -192,6 +200,59 @@ func joinOrNone(s []string) string {
 		return "(ninguna)"
 	}
 	return strings.Join(s, ", ")
+}
+
+// analyzeCookies revisa, de forma determinista, los flags de endurecimiento de cada
+// cookie Set-Cookie de la respuesta (Secure, HttpOnly, SameSite). Solo lectura.
+func analyzeCookies(resp *http.Response) string {
+	cs := resp.Cookies()
+	if len(cs) == 0 {
+		return "Cookies: (ninguna)"
+	}
+	var issues []string
+	for _, c := range cs {
+		var miss []string
+		if !c.Secure {
+			miss = append(miss, "Secure")
+		}
+		if !c.HttpOnly {
+			miss = append(miss, "HttpOnly")
+		}
+		// SameSiteDefaultMode = atributo ausente; NoneMode = cross-site permitido.
+		if c.SameSite == http.SameSiteDefaultMode || c.SameSite == http.SameSiteNoneMode {
+			miss = append(miss, "SameSite")
+		}
+		if len(miss) > 0 {
+			issues = append(issues, fmt.Sprintf("%s sin %s", c.Name, strings.Join(miss, "/")))
+		}
+	}
+	if len(issues) == 0 {
+		return fmt.Sprintf("Cookies: %d, todas con Secure/HttpOnly/SameSite", len(cs))
+	}
+	return "Cookies con flags débiles: " + strings.Join(issues, "; ")
+}
+
+// analyzeCORS evalúa Access-Control-Allow-Origin frente al Origin falso enviado
+// (corsTestOrigin): comodín, reflejo de origen arbitrario y la combinación con
+// Allow-Credentials son misconfiguraciones. Solo lectura.
+func analyzeCORS(resp *http.Response) string {
+	acao := resp.Header.Get("Access-Control-Allow-Origin")
+	if acao == "" {
+		return "CORS: sin Access-Control-Allow-Origin"
+	}
+	creds := strings.EqualFold(resp.Header.Get("Access-Control-Allow-Credentials"), "true")
+	switch {
+	case acao == "*" && creds:
+		return "CORS: RIESGO — ACAO '*' con Allow-Credentials true (inválido/inseguro)"
+	case acao == "*":
+		return "CORS: ACAO '*' (permisivo; revisar si expone datos sensibles)"
+	case acao == corsTestOrigin && creds:
+		return "CORS: RIESGO — refleja Origin arbitrario con Allow-Credentials true"
+	case acao == corsTestOrigin:
+		return "CORS: refleja Origin arbitrario (revisar whitelist de orígenes)"
+	default:
+		return "CORS: ACAO = " + acao
+	}
 }
 
 // detectStack hace un fingerprint determinista mínimo a partir de cabeceras y cuerpo.
